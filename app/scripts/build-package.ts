@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -29,6 +29,18 @@ const platformAliases: Record<string, PlatformTarget> = {
   win: 'win',
   windows: 'win',
   win32: 'win',
+}
+
+// Release assets are named libmov-<version>-<os>-<arch>, with the os and arch spelled as on the release page.
+const distributionPlatforms: Record<PlatformTarget, string> = {
+  linux: 'linux',
+  mac: 'macos',
+  win: 'windows',
+}
+
+const distributionArchs: Record<ArchTarget, string> = {
+  arm64: 'arm64',
+  x64: 'x86_64',
 }
 
 const archAliases: Record<string, ArchTarget> = {
@@ -183,7 +195,8 @@ async function main(): Promise<void> {
   await ensureArtwork()
   await run('bun', ['run', 'build'])
 
-  const distributionArch = platform === 'linux' && arch === 'x64' ? 'x86_64' : arch
+  const { version } = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as { version: string }
+  const stem = `libmov-${version}-${distributionPlatforms[platform]}-${distributionArchs[arch]}`
   const suffix = userTarget === 'exe-setup' ? '-setup' : ''
   const builderArgs = [
     'x',
@@ -193,7 +206,7 @@ async function main(): Promise<void> {
     '--publish',
     publish,
     `--config.directories.output=${outputDirectory}`,
-    `--config.artifactName=libmov-${platform}-${distributionArch}${suffix}.\${ext}`,
+    `--config.artifactName=${stem}${suffix}.\${ext}`,
   ]
 
   if (platform === 'mac') {
@@ -221,7 +234,7 @@ async function main(): Promise<void> {
       throw new Error('The macOS app bundle was not produced.')
     }
 
-    await run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appBundle, join(outputDirectory, `libmov-mac-${arch}.zip`)])
+    await run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appBundle, join(outputDirectory, `${stem}.zip`)])
   }
 
   const rootEntries = await readdir(outputDirectory, { withFileTypes: true })

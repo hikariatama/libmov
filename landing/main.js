@@ -1,4 +1,4 @@
-// Known architectures use stable release asset names; otherwise open the release picker.
+// Known architectures link straight to their package in the latest release; otherwise open the release picker.
 (async () => {
   const link = document.getElementById("download");
   const platform = navigator.userAgentData?.platform ?? navigator.platform ?? "";
@@ -23,10 +23,22 @@
   if (!arch && os !== "mac" && /x86_64|amd64|Win64|WOW64|x64/i.test(platform + " " + ua)) arch = "x64";
   if (!arch) return;
 
-  const filename = os === "mac" ? `libmov-mac-${arch}.dmg`
-    : os === "win" ? `libmov-win-${arch}.exe`
-    : `libmov-linux-${arch === "arm64" ? "arm64" : "x86_64"}.AppImage`;
-  link.href = `https://github.com/hikariatama/libmov/releases/latest/download/${filename}`;
+  // Assets are named libmov-<version>-<os>-<arch>; releases before 0.0.2 used libmov-<os>-<arch>.
+  const dist = arch === "arm64" ? "arm64" : "x86_64";
+  const suffix = os === "mac" ? `-macos-${dist}.dmg` : os === "win" ? `-windows-${dist}.exe` : `-linux-${dist}.AppImage`;
+  const legacy = os === "mac" ? `libmov-mac-${arch}.dmg` : os === "win" ? `libmov-win-${arch}.exe` : `libmov-linux-${dist}.AppImage`;
+  try {
+    const response = await fetch("https://api.github.com/repos/hikariatama/libmov/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (!response.ok) return;
+    const { assets = [] } = await response.json();
+    const asset = assets.find(({ name }) => /^libmov-\d+\.\d+\.\d+-/.test(name) && name.endsWith(suffix))
+      ?? assets.find(({ name }) => name === legacy);
+    if (asset?.browser_download_url) link.href = asset.browser_download_url;
+  } catch {
+    // Without the GitHub API the button keeps the release page.
+  }
 })();
 
 

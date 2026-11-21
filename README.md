@@ -24,7 +24,7 @@
   </tbody>
 </table>
 
-CI replaces the draft for this version on rebuild. Before publication, maintainers can download it from [Releases](https://github.com/hikariatama/libmov/releases). Checksums: `SHA256SUMS.txt`.
+Every push to `main` builds the draft release of `VERSION`, or replaces the assets of that draft. Before publication, maintainers can download it from [Releases](https://github.com/hikariatama/libmov/releases). Assets are named `libmov-<version>-<os>-<arch>`; checksums are in `SHA256SUMS`.
 
 
 ## Prerequisites
@@ -59,4 +59,4 @@ make build
 make build PLATFORM=mac ARCH=arm64 TARGET=dmg
 ```
 
-Artifacts are written to `app/release/`. See [project structure](project.md), [build and API notes](GOTCHAS.md) and [third-party licenses](THIRD_PARTY.md).
+Artifacts are written to `app/release/`. See [development and release rules](AGENTS.md) and [third-party licenses](THIRD_PARTY.md).

@@ -25,17 +25,23 @@ linux:
 win:
   icon: build/icon.ico
 dmg:
+  # 654x422 pt artwork (1x + 2x TIFF frames). electron-builder sizes the Finder window from the
+  # background, so the TIFF adds a 22 pt edge strip below the artwork: the 654x444 pt window
+  # includes the title bar and the content area shows the artwork uncropped and unshifted.
+  # Icon centers are content-area points at 1x; dmgbuild keeps toolbar, sidebar, tabs, path and
+  # status bars hidden and icons unarranged.
   background: build/dmg-background.tiff
-  iconSize: 96
+  iconSize: 140
+  iconTextSize: 12
   window:
     width: 654
-    height: 422
+    height: 444
   contents:
-    - x: 199
-      y: 199
+    - x: 197
+      y: 195
       type: file
-    - x: 484
-      y: 199
+    - x: 473
+      y: 195
       type: link
       path: /Applications
 publish:

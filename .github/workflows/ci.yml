@@ -1,9 +1,13 @@
+# Checks and builds every pull request and push. Each push to main (or a manual run on main) also creates the
+# DRAFT release vX.Y.Z of VERSION, or replaces the assets and target commit of that draft if it exists; its title
+# and notes stay as edited. Once the version is published, main only reports a notice until VERSION changes.
+# The workflow never publishes a release and never creates a tag; publishing the draft (which creates the tag)
+# stays manual.
 name: CI
 
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -11,18 +15,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: release-${{ github.ref }}
+  # A newer push replaces a queued main run, but never cancels one that may be uploading the draft.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  secrets:
-    name: Secrets
+  check:
+    name: Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Check out sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,14 +47,87 @@ jobs:
         run: '"$RUNNER_TEMP/gitleaks" git . --redact --no-banner --log-opts="--all"'
       - name: Test draft release lifecycle
         run: python3 -m unittest discover -s scripts -p 'test_publish_draft.py'
-
-  check:
-    name: Checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
+      - name: Check release version
+        run: |
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION must be X.Y.Z" >&2; exit 1; }
+          [[ "$(jq -r .version app/package.json)" == "$version" ]] || { echo "app/package.json version differs from VERSION" >&2; exit 1; }
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Install dependencies
         working-directory: app
+        run: bun install --frozen-lockfile --ignore-scripts
+      # `bun run audit` ignores only the advisories of tar 7.x: every 7.x release is affected, tar 8 is a new
+      # API, and electron-builder 26 (app-builder-lib, tar ^7.5.7) and node-gyp still need 7.x. tar runs only
+      # while packaging on CI runners. Drop the ignores when electron-builder moves to tar 8.
+      - name: Audit dependencies
+        working-directory: app
+        run: bun run audit
+      - name: Check types and lint
+        working-directory: app
+        run: bun run check
+      - name: Build renderer and main process
+        working-directory: app
+        run: bun run build
+      - name: Check source tree
+        run: git diff --exit-code
+
+  build:
+    name: Build · ${{ matrix.name }}
+    needs: [check]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            runner: macos-15
+            platform: mac
+            arch: arm64
+            artifact: macos-arm64
+            targets: app dmg
+          - name: macOS x86_64
+            runner: macos-15-intel
+            platform: mac
+            arch: x64
+            artifact: macos-x86_64
+            targets: app dmg
+          - name: Linux x86_64
+            runner: ubuntu-24.04
+            platform: linux
+            arch: x64
+            artifact: linux-x86_64
+            targets: appimage deb rpm binary
+          - name: Linux arm64
+            runner: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+            artifact: linux-arm64
+            targets: appimage deb rpm binary
+          - name: Windows x86_64
+            runner: windows-latest
+            platform: win
+            arch: x64
+            artifact: windows-x86_64
+            targets: exe exe-setup msi
+          - name: Windows arm64
+            runner: windows-11-arm
+            platform: win
+            arch: arm64
+            artifact: windows-arm64
+            targets: exe exe-setup msi
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      BUILD_PLATFORM: ${{ matrix.platform }}
+      BUILD_ARCH: ${{ matrix.arch }}
+      BUILD_TARGETS: ${{ matrix.targets }}
     steps:
       - name: Check out sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,69 +140,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Audit dependencies
-        run: bun audit --audit-level=high
-      - name: Check types and lint
-        run: bun run check
-      - name: Build renderer and main process
-        run: bun run build
-      - name: Check source tree
-        run: git diff --exit-code
-
-  build:
-    name: Build · ${{ matrix.platform }} ${{ matrix.arch }}
-    needs: [check, secrets]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            platform: mac
-            arch: arm64
-            targets: app dmg
-          - runner: macos-15-intel
-            platform: mac
-            arch: x64
-            targets: app dmg
-          - runner: ubuntu-24.04
-            platform: linux
-            arch: x64
-            targets: appimage deb rpm binary
-          - runner: ubuntu-24.04-arm
-            platform: linux
-            arch: arm64
-            targets: appimage deb rpm binary
-          - runner: windows-latest
-            platform: win
-            arch: x64
-            targets: exe exe-setup msi
-          - runner: windows-11-arm
-            platform: win
-            arch: arm64
-            targets: exe exe-setup msi
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      BUILD_PLATFORM: ${{ matrix.platform }}
-      BUILD_ARCH: ${{ matrix.arch }}
-      BUILD_TARGETS: ${{ matrix.targets }}
-    steps:
-      - name: Check out sources
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.2
+          bun-version: 1.4.5
       - name: Install Linux packaging tools
         if: matrix.platform == 'linux'
         run: sudo apt-get update && sudo apt-get install -y fakeroot rpm
@@ -150,12 +166,13 @@ jobs:
                       raise RuntimeError('Duplicate package: ' + path.name)
                   shutil.copy2(path, destination)
           PYCOLLECT
+          ls -l "$RUNNER_TEMP/distribution"
       - name: Check source tree
         run: git diff --exit-code
       - name: Upload distribution
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: libmov-${{ matrix.platform }}-${{ matrix.arch }}
+          name: libmov-${{ matrix.artifact }}
           path: ${{ runner.temp }}/distribution/*
           if-no-files-found: error
           retention-days: 14
@@ -165,26 +182,41 @@ jobs:
   release:
     name: Draft release
     needs: [build]
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    environment: release
+    timeout-minutes: 30
     permissions:
       contents: write
-      actions: read
     concurrency:
       group: draft-release
       cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out sources
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download verified distributions
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Find the draft of this version
+        id: target
+        run: python3 scripts/publish-draft.py find
+      - name: Download the packages
+        if: steps.target.outputs.action != 'none'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: artifacts
+          pattern: libmov-*
+          path: ${{ runner.temp }}/release
           merge-multiple: true
-      - name: Replace version draft and its assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/publish-draft.py artifacts
+      - name: Prepare the assets
+        if: steps.target.outputs.action != 'none'
+        run: python3 scripts/publish-draft.py prepare "$RUNNER_TEMP/release"
+      - name: Create the draft release
+        if: steps.target.outputs.action == 'create'
+        run: python3 scripts/publish-draft.py create
+      - name: Upload the assets
+        if: steps.target.outputs.action != 'none'
+        run: python3 scripts/publish-draft.py upload "$RUNNER_TEMP/release"
+      - name: Check the draft
+        if: steps.target.outputs.action != 'none'
+        run: python3 scripts/publish-draft.py check "$RUNNER_TEMP/release"
